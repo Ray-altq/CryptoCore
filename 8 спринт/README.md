@@ -2,7 +2,7 @@
 
 Минималистический криптографический провайдер с консольным интерфейсом.
 
-Восьмой спринт подготовлен на основе седьмого: сохранены AES-128 в режимах ECB, CBC, CFB, OFB, CTR и GCM, SHA-256, SHA3-256, генерация ключей и IV через системный CSPRNG, HMAC-SHA256 и AES-CMAC в команде `dgst`, GCM с поддержкой AAD и Encrypt-then-MAC, PBKDF2-HMAC-SHA256, иерархия ключей и команда `derive`. `docs/API.md` и `docs/USERGUIDE.md` заполнены; `DEVELOPMENT.md`, `CHANGELOG.md`, `CONTRIBUTING.md` и `SECURITY.md` пока содержат заготовки.
+Восьмой спринт подготовлен на основе седьмого: сохранены AES-128 в режимах ECB, CBC, CFB, OFB, CTR и GCM, SHA-256, SHA3-256, генерация ключей и IV через системный CSPRNG, HMAC-SHA256 и AES-CMAC в команде `dgst`, GCM с поддержкой AAD и Encrypt-then-MAC, PBKDF2-HMAC-SHA256, иерархия ключей и команда `derive`. Документация заполнена: `docs/API.md`, `docs/USERGUIDE.md`, `docs/DEVELOPMENT.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md` и пример `docs/examples/basic_usage.py`.
 
 ## Зависимости
 
