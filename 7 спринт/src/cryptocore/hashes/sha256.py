@@ -95,6 +95,10 @@ class SHA256:
         other._message_length = self._message_length
         return other
 
+    def copy(self) -> SHA256:
+        #копия позволяет повторно использовать состояние без изменения оригинала
+        return self._copy()
+
     def digest(self) -> bytes:
         #digest считается на копии, поэтому объект можно продолжить обновлять
         final = self._copy()

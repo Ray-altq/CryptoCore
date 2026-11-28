@@ -5,6 +5,7 @@ import hmac
 from pathlib import Path
 from typing import BinaryIO
 
+from cryptocore.mac.cmac import CMAC
 from cryptocore.mac.hmac import HMAC
 
 
@@ -28,6 +29,26 @@ def hmac_file(path: Path, key: bytes) -> str:
     try:
         with path.open("rb") as input_file:
             return hmac_stream(input_file, key)
+    except FileNotFoundError as exc:
+        raise OSError(f"input file not found: {path}") from exc
+
+
+def cmac_stream(stream: BinaryIO, key: bytes) -> str:
+    mac = CMAC(key)
+
+    while True:
+        chunk = stream.read(CHUNK_SIZE)
+        if not chunk:
+            break
+        mac.update(chunk)
+
+    return mac.hexdigest()
+
+
+def cmac_file(path: Path, key: bytes) -> str:
+    try:
+        with path.open("rb") as input_file:
+            return cmac_stream(input_file, key)
     except FileNotFoundError as exc:
         raise OSError(f"input file not found: {path}") from exc
 

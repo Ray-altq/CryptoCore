@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,9 +19,11 @@ from cryptocore.file_io import (
     split_nonce,
     write_binary_file,
 )
-from cryptocore.hashes.file_hash import hash_file, hash_stream
+from cryptocore.hashes.file_hash import CHUNK_SIZE, hash_file, hash_stream
 from cryptocore.kdf.pbkdf2 import DEFAULT_ITERATIONS, MAX_DKLEN, pbkdf2_hmac_sha256
 from cryptocore.mac.file_mac import (
+    cmac_file,
+    cmac_stream,
     hmac_file,
     hmac_stream,
     read_expected_hmac,
@@ -54,6 +57,7 @@ class CliOptions:
     input_file: Path
     output_file: Path
     aad: bytes = b""
+    aad_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +68,7 @@ class DgstOptions:
     hmac: bool = False
     key: bytes | None = None
     verify_file: Path | None = None
+    cmac: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,9 +115,15 @@ def build_parser() -> argparse.ArgumentParser:
         dest="iv",
         help="IV (16 bytes) or GCM nonce (12 bytes) as a hexadecimal string for decryption.",
     )
-    parser.add_argument(
+    aad_group = parser.add_mutually_exclusive_group()
+    aad_group.add_argument(
         "--aad",
         help="GCM associated data as a hexadecimal string. Optional.",
+    )
+    aad_group.add_argument(
+        "--aad-file",
+        dest="aad_file",
+        help="Read GCM associated data from this file in chunks.",
     )
     parser.add_argument("--input", required=True, dest="input_file", help="Input file path.")
     parser.add_argument("--output", required=True, dest="output_file", help="Output file path.")
@@ -127,25 +138,31 @@ def build_digest_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--algorithm",
-        required=True,
-        choices=["sha256", "sha3-256"],
-        help="Hash algorithm: sha256 or sha3-256.",
+        choices=["sha256", "sha3-256", "aes"],
+        help="Hash algorithm: sha256 or sha3-256; aes for --cmac.",
     )
     parser.add_argument("--input", required=True, dest="input_file", help="Input file path or '-' for stdin.")
     parser.add_argument("--output", dest="output_file", help="Write the digest to this file.")
-    parser.add_argument(
+
+    mac = parser.add_mutually_exclusive_group()
+    mac.add_argument(
         "--hmac",
         action="store_true",
         help="Compute HMAC-SHA256 instead of a plain digest.",
     )
+    mac.add_argument(
+        "--cmac",
+        action="store_true",
+        help="Compute AES-CMAC instead of a plain digest.",
+    )
     parser.add_argument(
         "--key",
-        help="HMAC key as a hexadecimal string. Required with --hmac.",
+        help="MAC key as a hexadecimal string. Required with --hmac or --cmac.",
     )
     parser.add_argument(
         "--verify",
         dest="verify_file",
-        help="Compare the computed HMAC with the value in this file.",
+        help="Compare the computed MAC with the value in this file.",
     )
     return parser
 
@@ -162,7 +179,13 @@ def build_derive_parser() -> argparse.ArgumentParser:
         default="pbkdf2",
         help="Key derivation algorithm: pbkdf2.",
     )
-    parser.add_argument("--password", required=True, help="Password string.")
+    password_group = parser.add_mutually_exclusive_group()
+    password_group.add_argument("--password", help="Password string.")
+    password_group.add_argument(
+        "--password-file",
+        dest="password_file",
+        help="Read the password from this file. CRYPTOCORE_PASSWORD is used as fallback.",
+    )
     parser.add_argument("--salt", help="Salt as a hexadecimal string. Random 16 bytes if omitted.")
     parser.add_argument(
         "--iterations",
@@ -246,11 +269,20 @@ def parse_salt(hex_salt: str | None) -> bytes | None:
         raise CliError("--salt must be a valid hexadecimal string.") from exc
 
 
+def read_password_file(path: Path) -> str:
+    try:
+        #завершающий перевод строки не является частью пароля
+        return path.read_text(encoding="utf-8").rstrip("\r\n")
+    except OSError as exc:
+        raise OSError(f"failed to read password file '{path}': {exc.strerror}") from exc
+
+
 def parse_options(argv: list[str] | None = None) -> CliOptions:
     args = build_parser().parse_args(argv)
     iv_size = NONCE_BYTES if args.mode == "gcm" else IV_BYTES
     iv = parse_iv(args.iv, iv_size)
     aad = parse_aad(args.aad)
+    aad_file = Path(args.aad_file) if args.aad_file is not None else None
 
     #при шифровании ключ можно не передавать, при расшифровании он обязателен
     if args.decrypt and args.key is None:
@@ -262,8 +294,8 @@ def parse_options(argv: list[str] | None = None) -> CliOptions:
         raise CliError("--iv cannot be used during encryption.")
     if args.mode == "ecb" and iv is not None:
         raise CliError("--iv cannot be used with ECB mode.")
-    if aad and args.mode != "gcm":
-        raise CliError("--aad can only be used with GCM mode.")
+    if (aad or aad_file is not None) and args.mode != "gcm":
+        raise CliError("--aad and --aad-file can only be used with GCM mode.")
 
     return CliOptions(
         algorithm=args.algorithm,
@@ -275,6 +307,7 @@ def parse_options(argv: list[str] | None = None) -> CliOptions:
         input_file=Path(args.input_file),
         output_file=Path(args.output_file),
         aad=aad,
+        aad_file=aad_file,
     )
 
 
@@ -283,30 +316,44 @@ def parse_digest_options(argv: list[str] | None = None) -> DgstOptions:
     output_file = Path(args.output_file) if args.output_file is not None else None
     verify_file = Path(args.verify_file) if args.verify_file is not None else None
     key = None
+    algorithm = args.algorithm
 
-    #ключ относится только к HMAC, для обычного хеша он не нужен
+    #ключ относится только к MAC, для обычного хеша он не нужен
     if args.hmac:
         if args.key is None:
             raise CliError("--key is required with --hmac.")
-        if args.algorithm != "sha256":
+        if algorithm not in (None, "sha256"):
             raise CliError("--hmac supports only sha256.")
+        algorithm = "sha256"
         key = parse_hmac_key(args.key)
+    elif args.cmac:
+        if args.key is None:
+            raise CliError("--key is required with --cmac.")
+        if algorithm not in (None, "aes"):
+            raise CliError("--cmac does not use a hash algorithm; omit --algorithm or use aes.")
+        algorithm = "aes"
+        key = parse_key(args.key)
     elif args.key is not None:
-        raise CliError("--key can only be used with --hmac.")
+        raise CliError("--key can only be used with --hmac or --cmac.")
+    elif algorithm == "aes":
+        raise CliError("--algorithm aes is only valid with --cmac.")
+    elif algorithm not in ("sha256", "sha3-256"):
+        raise CliError("--algorithm is required for a plain digest: sha256 or sha3-256.")
 
     if verify_file is not None:
-        if not args.hmac:
-            raise CliError("--verify can only be used with --hmac.")
+        if not (args.hmac or args.cmac):
+            raise CliError("--verify can only be used with --hmac or --cmac.")
         if output_file is not None:
             raise CliError("--output cannot be used with --verify.")
 
     return DgstOptions(
-        algorithm=args.algorithm,
+        algorithm=algorithm,
         input_file=Path(args.input_file),
         output_file=output_file,
         hmac=args.hmac,
         key=key,
         verify_file=verify_file,
+        cmac=args.cmac,
     )
 
 
@@ -319,9 +366,17 @@ def parse_derive_options(argv: list[str] | None = None) -> DeriveOptions:
     if args.length > MAX_DKLEN:
         raise CliError("--length is too large.")
 
+    password = args.password
+    if password is None and args.password_file is not None:
+        password = read_password_file(Path(args.password_file))
+    if password is None:
+        password = os.environ.get("CRYPTOCORE_PASSWORD")
+    if password is None:
+        raise CliError("provide --password, --password-file, or CRYPTOCORE_PASSWORD.")
+
     return DeriveOptions(
         algorithm=args.algorithm,
-        password=args.password,
+        password=password,
         salt=parse_salt(args.salt),
         iterations=args.iterations,
         length=args.length,
@@ -373,18 +428,33 @@ def run(options: CliOptions) -> None:
 
     #gcm хранит nonce в начале файла и проверяет тег перед расшифрованием
     if options.mode == "gcm":
-        if options.encrypt:
-            nonce = make_nonce()
-            encrypted = encrypt_gcm(data, key, nonce, options.aad)
-            result = add_nonce(nonce, encrypted)
-        else:
-            #при переданном --iv/--nonce весь файл считается шифротекстом с тегом
-            if options.iv is not None:
-                nonce = options.iv
-                payload = data
+        aad_file = None
+        aad_input = options.aad
+
+        #aad-file читается частями и не загружается в память целиком
+        if options.aad_file is not None:
+            try:
+                aad_file = options.aad_file.open("rb")
+            except OSError as exc:
+                raise OSError(f"failed to read AAD file '{options.aad_file}': {exc.strerror}") from exc
+            aad_input = iter(lambda: aad_file.read(CHUNK_SIZE), b"")
+
+        try:
+            if options.encrypt:
+                nonce = make_nonce()
+                encrypted = encrypt_gcm(data, key, nonce, aad_input)
+                result = add_nonce(nonce, encrypted)
             else:
-                nonce, payload = split_nonce(data)
-            result = decrypt_gcm(payload, key, nonce, options.aad)
+                #при переданном --iv/--nonce весь файл считается шифротекстом с тегом
+                if options.iv is not None:
+                    nonce = options.iv
+                    payload = data
+                else:
+                    nonce, payload = split_nonce(data)
+                result = decrypt_gcm(payload, key, nonce, aad_input)
+        finally:
+            if aad_file is not None:
+                aad_file.close()
 
         #файл создается только после успешной проверки тега
         write_binary_file(options.output_file, result)
@@ -423,6 +493,13 @@ def run_digest(options: DgstOptions) -> int:
             digest_value = hmac_stream(sys.stdin.buffer, options.key)
         else:
             digest_value = hmac_file(options.input_file, options.key)
+    elif options.cmac:
+        if options.key is None:
+            raise CliError("--key is required with --cmac.")
+        if str(options.input_file) == "-":
+            digest_value = cmac_stream(sys.stdin.buffer, options.key)
+        else:
+            digest_value = cmac_file(options.input_file, options.key)
     elif str(options.input_file) == "-":
         digest_value = hash_stream(sys.stdin.buffer, options.algorithm)
     else:
@@ -431,11 +508,12 @@ def run_digest(options: DgstOptions) -> int:
     #при проверке сравниваем с сохраненным значением и не пишем новый файл
     if options.verify_file is not None:
         expected = read_expected_hmac(options.verify_file)
+        label = "CMAC" if options.cmac else "HMAC"
         if verify_hmac(expected, digest_value):
-            print("[OK] HMAC verification successful")
+            print(f"[OK] {label} verification successful")
             return 0
 
-        print("[ERROR] HMAC verification failed", file=sys.stderr)
+        print(f"[ERROR] {label} verification failed", file=sys.stderr)
         return 1
 
     result = f"{digest_value}  {options.input_file}\n"
@@ -449,12 +527,18 @@ def run_digest(options: DgstOptions) -> int:
 
 def run_derive(options: DeriveOptions) -> int:
     salt = options.salt if options.salt is not None else generate_random_bytes(SALT_BYTES)
-    key = pbkdf2_hmac_sha256(
-        options.password,
-        salt,
-        options.iterations,
-        options.length,
-    )
+    password_bytes = bytearray(options.password.encode("utf-8"))
+
+    try:
+        key = pbkdf2_hmac_sha256(
+            password_bytes,
+            salt,
+            options.iterations,
+            options.length,
+        )
+    finally:
+        #best-effort очистка изменяемого буфера; строки Python затереть нельзя
+        password_bytes[:] = b"\x00" * len(password_bytes)
 
     #в файл записывается только сырой ключ, соль остается в выводе команды
     if options.output_file is not None:

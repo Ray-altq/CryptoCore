@@ -216,9 +216,75 @@ def test_derive_unknown_algorithm():  #тест для неизвестного 
         )
 
 
-def test_derive_missing_password():  #тест для отсутствующего пароля
+def test_derive_missing_password(monkeypatch, capsys):  #тест для отсутствующего пароля
+    monkeypatch.delenv("CRYPTOCORE_PASSWORD", raising=False)
+
+    code = main(["derive"])
+    output = capsys.readouterr()
+
+    assert code == 1
+    assert output.out == ""
+    assert "provide --password, --password-file, or CRYPTOCORE_PASSWORD" in output.err
+
+
+def test_derive_password_file(tmp_path: Path, capsys):  #тест для пароля из файла
+    password_file = tmp_path / "password.txt"
+    password_file.write_text(PASSWORD + "\n", encoding="utf-8")
+
+    code = main(
+        [
+            "derive", "--password-file", str(password_file), "--salt", SALT.hex(),
+            "--iterations", "2", "--length", "16",
+        ]
+    )
+    output = capsys.readouterr()
+
+    assert code == 0
+    assert output.out.split()[0] == expected_key(PASSWORD, SALT, 2, 16).hex()
+
+
+def test_derive_password_env(monkeypatch, capsys):  #тест для пароля из переменной окружения
+    monkeypatch.setenv("CRYPTOCORE_PASSWORD", PASSWORD)
+
+    code = main(
+        ["derive", "--salt", SALT.hex(), "--iterations", "2", "--length", "16"]
+    )
+    output = capsys.readouterr()
+
+    assert code == 0
+    assert output.out.split()[0] == expected_key(PASSWORD, SALT, 2, 16).hex()
+
+
+def test_derive_password_arg_over_env(monkeypatch, capsys):  #тест для приоритета --password
+    monkeypatch.setenv("CRYPTOCORE_PASSWORD", "wrong password")
+
+    code = main(
+        [
+            "derive", "--password", PASSWORD, "--salt", SALT.hex(),
+            "--iterations", "2", "--length", "16",
+        ]
+    )
+    output = capsys.readouterr()
+
+    assert code == 0
+    assert output.out.split()[0] == expected_key(PASSWORD, SALT, 2, 16).hex()
+
+
+def test_derive_missing_password_file(tmp_path: Path, capsys):  #тест для отсутствующего файла пароля
+    code = main(
+        ["derive", "--password-file", str(tmp_path / "missing.txt")]
+    )
+    output = capsys.readouterr()
+
+    assert code == 1
+    assert "failed to read password file" in output.err
+
+
+def test_derive_password_conflict():  #тест для конфликта источников пароля
     with pytest.raises(SystemExit):
-        parse_derive_options([])
+        parse_derive_options(
+            ["--password", PASSWORD, "--password-file", "password.txt"]
+        )
 
 
 def test_derive_matches_module(capsys):  #тест для совпадения CLI и модуля

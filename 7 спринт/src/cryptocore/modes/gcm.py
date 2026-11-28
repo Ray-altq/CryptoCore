@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from hmac import compare_digest
 
 from Crypto.Cipher import AES
@@ -11,6 +12,7 @@ from cryptocore.modes.ecb import BLOCK_SIZE
 
 NONCE_BYTES = 12
 TAG_BYTES = 16
+AADInput = bytes | bytearray | memoryview | Iterable[bytes]
 #многочлен x^128 + x^7 + x^2 + x + 1 в представлении GCM
 _R = 0xE1000000000000000000000000000000
 
@@ -50,6 +52,32 @@ class GHASH:
         self.h = h
         self._state = 0
         self._buffer = b""
+        self._table = self._build_table(h)
+
+    @staticmethod
+    def _build_table(h: int) -> list[int]:
+        #предвычисляем вклад каждого бита входа: это ускоряет умножение
+        table = [0] * 128
+        value = h
+
+        for bit in range(127, -1, -1):
+            table[bit] = value
+            if value & 1:
+                value = (value >> 1) ^ _R
+            else:
+                value >>= 1
+
+        return table
+
+    def _multiply(self, value: int) -> int:
+        result = 0
+
+        while value:
+            lowest = value & -value
+            result ^= self._table[lowest.bit_length() - 1]
+            value ^= lowest
+
+        return result
 
     def update(self, data: bytes) -> GHASH:
         #данные можно передавать частями: неполный блок остается в буфере
@@ -65,7 +93,7 @@ class GHASH:
 
         for offset in range(0, full_size, BLOCK_SIZE):
             block = int.from_bytes(view[offset : offset + BLOCK_SIZE], "big")
-            self._state = gf_multiply(self._state ^ block, self.h)
+            self._state = self._multiply(self._state ^ block)
 
         self._buffer = bytes(view[full_size:])
         return self
@@ -74,7 +102,7 @@ class GHASH:
         #завершает текущий раздел данных, дополняя неполный блок нулями
         if self._buffer:
             block = int.from_bytes(self._buffer.ljust(BLOCK_SIZE, b"\x00"), "big")
-            self._state = gf_multiply(self._state ^ block, self.h)
+            self._state = self._multiply(self._state ^ block)
             self._buffer = b""
 
         return self
@@ -129,13 +157,35 @@ def gctr(key: bytes, initial_counter: bytes, data: bytes) -> bytes:
     return bytes(result)
 
 
-def compute_tag(key: bytes, h: int, j0: bytes, aad: bytes, ciphertext: bytes) -> bytes:
-    lengths = (len(aad) * 8).to_bytes(8, "big") + (len(ciphertext) * 8).to_bytes(8, "big")
+def feed_aad(state: GHASH, aad: AADInput) -> int:
+    #AAD может быть одним буфером или последовательностью частей
+    if isinstance(aad, (bytes, bytearray, memoryview)):
+        state.update(aad)
+        total = len(aad)
+    else:
+        total = 0
+        for chunk in aad:
+            if not isinstance(chunk, (bytes, bytearray, memoryview)):
+                raise TypeError("AAD chunks must be bytes-like.")
+            total += len(chunk)
+            state.update(chunk)
 
+    state.pad()
+    return total
+
+
+def compute_tag(
+    key: bytes,
+    h: int,
+    j0: bytes,
+    aad: AADInput,
+    ciphertext: bytes,
+) -> bytes:
     #AAD и шифротекст подаются в GHASH отдельными разделами без склейки в память
     state = GHASH(h)
-    state.update(aad).pad()
+    aad_size = feed_aad(state, aad)
     state.update(ciphertext).pad()
+    lengths = (aad_size * 8).to_bytes(8, "big") + (len(ciphertext) * 8).to_bytes(8, "big")
     state.update(lengths)
     s = state.digest()
 
@@ -149,7 +199,12 @@ def split_tag(data: bytes) -> tuple[bytes, bytes]:
     return data[:-TAG_BYTES], data[-TAG_BYTES:]
 
 
-def encrypt_gcm(plaintext: bytes, key: bytes, nonce: bytes, aad: bytes = b"") -> bytes:
+def encrypt_gcm(
+    plaintext: bytes,
+    key: bytes,
+    nonce: bytes,
+    aad: AADInput = b"",
+) -> bytes:
     check_key(key)
     check_nonce(nonce)
 
@@ -162,7 +217,12 @@ def encrypt_gcm(plaintext: bytes, key: bytes, nonce: bytes, aad: bytes = b"") ->
     return ciphertext + tag
 
 
-def decrypt_gcm(data: bytes, key: bytes, nonce: bytes, aad: bytes = b"") -> bytes:
+def decrypt_gcm(
+    data: bytes,
+    key: bytes,
+    nonce: bytes,
+    aad: AADInput = b"",
+) -> bytes:
     check_key(key)
     check_nonce(nonce)
 
@@ -191,10 +251,10 @@ class GCM:
 
         self.nonce = bytes(nonce)
 
-    def encrypt(self, plaintext: bytes, aad: bytes = b"") -> bytes:
+    def encrypt(self, plaintext: bytes, aad: AADInput = b"") -> bytes:
         return self.nonce + encrypt_gcm(plaintext, self.key, self.nonce, aad)
 
-    def decrypt(self, data: bytes, aad: bytes = b"") -> bytes:
+    def decrypt(self, data: bytes, aad: AADInput = b"") -> bytes:
         if len(data) < NONCE_BYTES + TAG_BYTES:
             raise ValueError("data is too short to contain a nonce and a GCM tag.")
 

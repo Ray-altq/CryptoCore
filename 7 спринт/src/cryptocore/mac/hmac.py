@@ -17,15 +17,24 @@ class HMAC:
         inner_pad = bytes(value ^ 0x36 for value in processed_key)
         self._outer_pad = bytes(value ^ 0x5c for value in processed_key)
         self._inner = SHA256().update(inner_pad)
+        self._outer = SHA256().update(self._outer_pad)
 
     def update(self, data: bytes | bytearray | memoryview) -> HMAC:
         self._inner.update(data)
         return self
 
+    def copy(self) -> HMAC:
+        #копируем предвычисленные состояния, чтобы не хешировать pad заново
+        other = object.__new__(HMAC)
+        other._outer_pad = self._outer_pad
+        other._inner = self._inner.copy()
+        other._outer = self._outer.copy()
+        return other
+
     def digest(self) -> bytes:
         #внутреннее состояние не меняется, поэтому update можно продолжать
         inner_digest = self._inner.digest()
-        return SHA256().update(self._outer_pad).update(inner_digest).digest()
+        return self._outer.copy().update(inner_digest).digest()
 
     def hexdigest(self) -> str:
         return self.digest().hex()

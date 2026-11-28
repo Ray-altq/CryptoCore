@@ -40,15 +40,16 @@ def pbkdf2_hmac_sha256(
     salt_bytes = as_bytes(salt, "salt")
     blocks_needed = (dklen + HASH_SIZE - 1) // HASH_SIZE
     derived = bytearray()
+    base = HMAC(password_bytes)
 
     for block_index in range(1, blocks_needed + 1):
         #U1 = PRF(password, salt || INT_32_BE(index))
-        current = prf_sha256(password_bytes, salt_bytes + block_index.to_bytes(4, "big"))
+        current = base.copy().update(salt_bytes + block_index.to_bytes(4, "big")).digest()
         block = int.from_bytes(current, "big")
 
         #Ti = U1 xor U2 xor ... xor Uc
         for _ in range(iterations - 1):
-            current = prf_sha256(password_bytes, current)
+            current = base.copy().update(current).digest()
             block ^= int.from_bytes(current, "big")
 
         derived.extend(block.to_bytes(HASH_SIZE, "big"))
