@@ -4,6 +4,7 @@ from hmac import compare_digest
 
 from Crypto.Cipher import AES
 
+from cryptocore.aead.errors import AuthenticationError
 from cryptocore.csprng import generate_random_bytes
 from cryptocore.modes.ecb import BLOCK_SIZE
 
@@ -12,10 +13,6 @@ NONCE_BYTES = 12
 TAG_BYTES = 16
 #многочлен x^128 + x^7 + x^2 + x + 1 в представлении GCM
 _R = 0xE1000000000000000000000000000000
-
-
-class AuthenticationError(ValueError):
-    """Raised when the GCM authentication tag does not match."""
 
 
 def check_key(key: bytes) -> None:
