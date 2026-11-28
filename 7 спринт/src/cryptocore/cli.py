@@ -19,6 +19,7 @@ from cryptocore.file_io import (
     write_binary_file,
 )
 from cryptocore.hashes.file_hash import hash_file, hash_stream
+from cryptocore.kdf.pbkdf2 import DEFAULT_ITERATIONS, MAX_DKLEN, pbkdf2_hmac_sha256
 from cryptocore.mac.file_mac import (
     hmac_file,
     hmac_stream,
@@ -34,6 +35,7 @@ from cryptocore.modes.ofb import decrypt_ofb, encrypt_ofb
 
 
 AES_128_KEY_BYTES = 16
+SALT_BYTES = 16
 MODES = ["ecb", "cbc", "cfb", "ofb", "ctr", "gcm"]
 
 
@@ -62,6 +64,16 @@ class DgstOptions:
     hmac: bool = False
     key: bytes | None = None
     verify_file: Path | None = None
+
+
+@dataclass(frozen=True)
+class DeriveOptions:
+    algorithm: str
+    password: str
+    salt: bytes | None
+    iterations: int
+    length: int
+    output_file: Path | None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -138,6 +150,36 @@ def build_digest_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_derive_parser() -> argparse.ArgumentParser:
+    #у derive отдельный набор параметров для вывода ключа из пароля
+    parser = argparse.ArgumentParser(
+        prog="cryptocore derive",
+        description="Derive a key from a password.",
+    )
+    parser.add_argument(
+        "--algorithm",
+        choices=["pbkdf2"],
+        default="pbkdf2",
+        help="Key derivation algorithm: pbkdf2.",
+    )
+    parser.add_argument("--password", required=True, help="Password string.")
+    parser.add_argument("--salt", help="Salt as a hexadecimal string. Random 16 bytes if omitted.")
+    parser.add_argument(
+        "--iterations",
+        type=int,
+        default=DEFAULT_ITERATIONS,
+        help=f"PBKDF2 iteration count (default: {DEFAULT_ITERATIONS}).",
+    )
+    parser.add_argument(
+        "--length",
+        type=int,
+        default=32,
+        help="Derived key length in bytes (default: 32).",
+    )
+    parser.add_argument("--output", dest="output_file", help="Write the raw key bytes to this file.")
+    return parser
+
+
 def parse_key(hex_key: str) -> bytes:
     #ключ принимается как hex-строка и превращается в байты
     try:
@@ -191,6 +233,17 @@ def parse_aad(hex_aad: str | None) -> bytes:
         return bytes.fromhex(hex_aad)
     except ValueError as exc:
         raise CliError("--aad must be a valid hexadecimal string.") from exc
+
+
+def parse_salt(hex_salt: str | None) -> bytes | None:
+    if hex_salt is None:
+        return None
+
+    #соль задается hex-строкой; при отсутствии параметра создается случайная
+    try:
+        return bytes.fromhex(hex_salt)
+    except ValueError as exc:
+        raise CliError("--salt must be a valid hexadecimal string.") from exc
 
 
 def parse_options(argv: list[str] | None = None) -> CliOptions:
@@ -254,6 +307,25 @@ def parse_digest_options(argv: list[str] | None = None) -> DgstOptions:
         hmac=args.hmac,
         key=key,
         verify_file=verify_file,
+    )
+
+
+def parse_derive_options(argv: list[str] | None = None) -> DeriveOptions:
+    args = build_derive_parser().parse_args(argv)
+    if args.iterations < 1:
+        raise CliError("--iterations must be a positive integer.")
+    if args.length < 1:
+        raise CliError("--length must be a positive integer.")
+    if args.length > MAX_DKLEN:
+        raise CliError("--length is too large.")
+
+    return DeriveOptions(
+        algorithm=args.algorithm,
+        password=args.password,
+        salt=parse_salt(args.salt),
+        iterations=args.iterations,
+        length=args.length,
+        output_file=Path(args.output_file) if args.output_file is not None else None,
     )
 
 
@@ -375,10 +447,30 @@ def run_digest(options: DgstOptions) -> int:
     return 0
 
 
+def run_derive(options: DeriveOptions) -> int:
+    salt = options.salt if options.salt is not None else generate_random_bytes(SALT_BYTES)
+    key = pbkdf2_hmac_sha256(
+        options.password,
+        salt,
+        options.iterations,
+        options.length,
+    )
+
+    #в файл записывается только сырой ключ, соль остается в выводе команды
+    if options.output_file is not None:
+        write_binary_file(options.output_file, key)
+
+    print(f"{key.hex()} {salt.hex()}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
 
     try:
+        if arguments[:1] == ["derive"]:
+            derive_options = parse_derive_options(arguments[1:])
+            return run_derive(derive_options)
         if arguments[:1] == ["dgst"]:
             digest_options = parse_digest_options(arguments[1:])
             return run_digest(digest_options)
