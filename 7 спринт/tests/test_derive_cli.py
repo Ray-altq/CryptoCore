@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from cryptocore.cli import DeriveOptions, main, parse_derive_options
+from cryptocore.csprng import generate_random_bytes
 from cryptocore.kdf.pbkdf2 import pbkdf2_hmac_sha256
 
 
@@ -79,6 +80,12 @@ def test_derive_unique_salt(capsys):  #тест для уникальных со
     second = capsys.readouterr().out.split()[1]
 
     assert first != second
+
+
+def test_salt_uniqueness():  #тест для 1000 уникальных солей
+    salts = {generate_random_bytes(16) for _ in range(1000)}
+
+    assert len(salts) == 1000
 
 
 def test_derive_output_file(tmp_path: Path, capsys):  #тест для записи ключа в файл
