@@ -8,6 +8,8 @@
 - Тесты разделены на `tests/unit` и `tests/integration`; добавлен `tests/run_tests.py`.
 - Добавлены `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`.
 - Обновлены README, TESTING и структура проекта.
+- Добавлены тесты граничных случаев; покрытие — 100% по операторам и ветвям (960 тестов).
+- Добавлен `scripts/check_performance.py` для AES, SHA-256, HMAC и PBKDF2.
 
 ## Спринт 7 — вывод ключей
 

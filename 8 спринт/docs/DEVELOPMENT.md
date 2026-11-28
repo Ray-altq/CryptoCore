@@ -7,6 +7,7 @@
 - Python 3.10+.
 - `pycryptodome` 3.20+ — AES-примитив.
 - `pytest` 8.x — тесты.
+- `coverage` 7.x / `pytest-cov` 5.x — покрытие.
 - `cryptography` 42+ — проверка GCM через бэкенд OpenSSL.
 - OpenSSL 3.x — интероперабельность AES и `openssl kdf`.
 - Опционально NIST STS для статистических проверок CSPRNG.
@@ -78,6 +79,13 @@ pytest tests/unit -q
 pytest tests/integration -q
 ```
 
+Покрытие:
+
+```bash
+coverage run --branch --source=src/cryptocore -m pytest -q
+coverage report -m
+```
+
 Отдельные проверки:
 
 ```bash
@@ -95,6 +103,7 @@ pytest tests/integration/test_gcm_cli.py -q
 python scripts/check_large_hash.py
 python scripts/check_large_hmac.py
 python scripts/check_pbkdf2_perf.py --iterations 10000 --iterations 100000
+python scripts/check_performance.py --size-mb 1
 ```
 
 Результаты фиксируются в `TESTING.md`.
