@@ -3,10 +3,12 @@ from Crypto.Cipher import AES
 
 from cryptocore.modes.gcm import (
     GCM,
+    GHASH,
     TAG_BYTES,
     AuthenticationError,
     decrypt_gcm,
     encrypt_gcm,
+    ghash,
     inc32,
 )
 
@@ -143,6 +145,47 @@ def test_large_aad():  #тест для большого объема AAD
 
     assert result == reference_encrypt(key, nonce, plaintext, aad)
     assert decrypt_gcm(result, key, nonce, aad) == plaintext
+
+
+def test_large_unaligned_aad():  #тест для большого AAD некратной длины
+    key = bytes(range(16))
+    nonce = bytes(range(12))
+    plaintext = bytes(range(32))
+    aad = (bytes(range(256)) * 391)[:100_001]
+
+    result = encrypt_gcm(plaintext, key, nonce, aad)
+
+    assert result == reference_encrypt(key, nonce, plaintext, aad)
+    assert decrypt_gcm(result, key, nonce, aad) == plaintext
+
+
+def test_ghash_chunks():  #тест для GHASH по одному байту
+    key = bytes(range(16))
+    h = int.from_bytes(AES.new(key, AES.MODE_ECB).encrypt(bytes(16)), "big")
+    data = bytes(range(256)) * 16
+    state = GHASH(h)
+
+    for value in data:
+        state.update(bytes([value]))
+
+    assert state.digest() == ghash(h, data)
+
+
+def test_ghash_mixed_chunks():  #тест для GHASH с разными размерами частей
+    key = bytes(range(16))
+    h = int.from_bytes(AES.new(key, AES.MODE_ECB).encrypt(bytes(16)), "big")
+    data = (bytes(range(256)) * 400)[:100_000]
+    expected = GHASH(h).update(data).digest()
+    state = GHASH(h)
+    sizes = [1, 3, 15, 16, 17, 4096]
+    offset = 0
+
+    while offset < len(data):
+        size = sizes[offset % len(sizes)]
+        state.update(data[offset : offset + size])
+        offset += size
+
+    assert state.digest() == expected
 
 
 def test_class_roundtrip():  #тест для класса GCM

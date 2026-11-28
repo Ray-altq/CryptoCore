@@ -45,25 +45,51 @@ def gf_multiply(x: int, y: int) -> int:
     return result
 
 
+class GHASH:
+    def __init__(self, h: int) -> None:
+        self.h = h
+        self._state = 0
+        self._buffer = b""
+
+    def update(self, data: bytes) -> GHASH:
+        #данные можно передавать частями: неполный блок остается в буфере
+        if not data:
+            return self
+
+        if self._buffer:
+            data = self._buffer + data
+            self._buffer = b""
+
+        full_size = len(data) - (len(data) % BLOCK_SIZE)
+        view = memoryview(data)
+
+        for offset in range(0, full_size, BLOCK_SIZE):
+            block = int.from_bytes(view[offset : offset + BLOCK_SIZE], "big")
+            self._state = gf_multiply(self._state ^ block, self.h)
+
+        self._buffer = bytes(view[full_size:])
+        return self
+
+    def pad(self) -> GHASH:
+        #завершает текущий раздел данных, дополняя неполный блок нулями
+        if self._buffer:
+            block = int.from_bytes(self._buffer.ljust(BLOCK_SIZE, b"\x00"), "big")
+            self._state = gf_multiply(self._state ^ block, self.h)
+            self._buffer = b""
+
+        return self
+
+    def digest(self) -> int:
+        self.pad()
+        return self._state
+
+
 def ghash(h: int, data: bytes) -> int:
     #ghash принимает данные, уже дополненные до целых 16-байтовых блоков
     if len(data) % BLOCK_SIZE != 0:
         raise ValueError("ghash input length must be a multiple of 16 bytes.")
 
-    result = 0
-    for offset in range(0, len(data), BLOCK_SIZE):
-        block = int.from_bytes(data[offset : offset + BLOCK_SIZE], "big")
-        result = gf_multiply(result ^ block, h)
-
-    return result
-
-
-def pad_blocks(data: bytes) -> bytes:
-    remainder = len(data) % BLOCK_SIZE
-    if remainder == 0:
-        return data
-
-    return data + b"\x00" * (BLOCK_SIZE - remainder)
+    return GHASH(h).update(data).digest()
 
 
 def inc32(block: bytes) -> bytes:
@@ -82,7 +108,8 @@ def derive_j0(h: int, nonce: bytes) -> bytes:
 
     #для остальных длин J0 вычисляется через GHASH
     lengths = b"\x00" * 8 + (len(nonce) * 8).to_bytes(8, "big")
-    return ghash(h, pad_blocks(nonce) + lengths).to_bytes(BLOCK_SIZE, "big")
+    state = GHASH(h).update(nonce).pad().update(lengths)
+    return state.digest().to_bytes(BLOCK_SIZE, "big")
 
 
 def gctr(key: bytes, initial_counter: bytes, data: bytes) -> bytes:
@@ -104,7 +131,14 @@ def gctr(key: bytes, initial_counter: bytes, data: bytes) -> bytes:
 
 def compute_tag(key: bytes, h: int, j0: bytes, aad: bytes, ciphertext: bytes) -> bytes:
     lengths = (len(aad) * 8).to_bytes(8, "big") + (len(ciphertext) * 8).to_bytes(8, "big")
-    s = ghash(h, pad_blocks(aad) + pad_blocks(ciphertext) + lengths)
+
+    #AAD и шифротекст подаются в GHASH отдельными разделами без склейки в память
+    state = GHASH(h)
+    state.update(aad).pad()
+    state.update(ciphertext).pad()
+    state.update(lengths)
+    s = state.digest()
+
     return gctr(key, j0, s.to_bytes(BLOCK_SIZE, "big"))
 
 
