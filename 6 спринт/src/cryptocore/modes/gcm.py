@@ -143,7 +143,7 @@ def decrypt_gcm(data: bytes, key: bytes, nonce: bytes, aad: bytes = b"") -> byte
 
     #проверяем тег до расшифрования, чтобы не выдать поврежденные данные
     if not compare_digest(tag, expected_tag):
-        raise AuthenticationError("authentication failed: AAD mismatch or ciphertext tampered")
+        raise AuthenticationError("AAD mismatch or ciphertext tampered")
 
     return gctr(key, inc32(j0), ciphertext)
 

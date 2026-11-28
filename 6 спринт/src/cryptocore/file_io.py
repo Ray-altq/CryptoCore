@@ -6,6 +6,7 @@ from cryptocore.csprng import generate_random_bytes
 
 
 IV_BYTES = 16
+NONCE_BYTES = 12
 
 
 def read_binary_file(path: Path) -> bytes:
@@ -43,3 +44,22 @@ def split_iv(data: bytes) -> tuple[bytes, bytes]:
         raise ValueError("input file is too short to contain IV.")
 
     return data[:IV_BYTES], data[IV_BYTES:]
+
+
+def make_nonce() -> bytes:
+    #в gcm вместо iv используется 12-байтовый nonce
+    return generate_random_bytes(NONCE_BYTES)
+
+
+def add_nonce(nonce: bytes, data: bytes) -> bytes:
+    if len(nonce) != NONCE_BYTES:
+        raise ValueError("nonce must be exactly 12 bytes.")
+
+    return nonce + data
+
+
+def split_nonce(data: bytes) -> tuple[bytes, bytes]:
+    if len(data) < NONCE_BYTES:
+        raise ValueError("input file is too short to contain GCM nonce.")
+
+    return data[:NONCE_BYTES], data[NONCE_BYTES:]

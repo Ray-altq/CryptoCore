@@ -6,7 +6,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cryptocore.csprng import generate_random_bytes
-from cryptocore.file_io import IV_BYTES, add_iv, make_iv, read_binary_file, split_iv, write_binary_file
+from cryptocore.file_io import (
+    IV_BYTES,
+    NONCE_BYTES,
+    add_iv,
+    add_nonce,
+    make_iv,
+    make_nonce,
+    read_binary_file,
+    split_iv,
+    split_nonce,
+    write_binary_file,
+)
 from cryptocore.hashes.file_hash import hash_file, hash_stream
 from cryptocore.mac.file_mac import (
     hmac_file,
@@ -18,11 +29,12 @@ from cryptocore.modes.cbc import decrypt_cbc, encrypt_cbc
 from cryptocore.modes.cfb import decrypt_cfb, encrypt_cfb
 from cryptocore.modes.ctr import decrypt_ctr, encrypt_ctr
 from cryptocore.modes.ecb import decrypt_ecb, encrypt_ecb
+from cryptocore.modes.gcm import AuthenticationError, decrypt_gcm, encrypt_gcm
 from cryptocore.modes.ofb import decrypt_ofb, encrypt_ofb
 
 
 AES_128_KEY_BYTES = 16
-MODES = ["ecb", "cbc", "cfb", "ofb", "ctr"]
+MODES = ["ecb", "cbc", "cfb", "ofb", "ctr", "gcm"]
 
 
 class CliError(Exception):
@@ -39,6 +51,7 @@ class CliOptions:
     iv: bytes | None
     input_file: Path
     output_file: Path
+    aad: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -67,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         required=True,
         choices=MODES,
-        help="Cipher mode: ecb, cbc, cfb, ofb, ctr.",
+        help="Cipher mode: ecb, cbc, cfb, ofb, ctr, gcm.",
     )
 
     #операция должна быть выбрана ровно одна
@@ -79,7 +92,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--key",
         help="AES-128 key as a 32-character hexadecimal string. Required for decryption.",
     )
-    parser.add_argument("--iv", help="IV as a 32-character hexadecimal string for decryption.")
+    parser.add_argument(
+        "--iv",
+        "--nonce",
+        dest="iv",
+        help="IV (16 bytes) or GCM nonce (12 bytes) as a hexadecimal string for decryption.",
+    )
+    parser.add_argument(
+        "--aad",
+        help="GCM associated data as a hexadecimal string. Optional.",
+    )
     parser.add_argument("--input", required=True, dest="input_file", help="Input file path.")
     parser.add_argument("--output", required=True, dest="output_file", help="Output file path.")
     return parser
@@ -144,7 +166,7 @@ def is_weak_key(key: bytes) -> bool:
     return same_bytes or sequential
 
 
-def parse_iv(hex_iv: str | None) -> bytes | None:
+def parse_iv(hex_iv: str | None, iv_bytes: int = IV_BYTES) -> bytes | None:
     if hex_iv is None:
         return None
 
@@ -154,15 +176,28 @@ def parse_iv(hex_iv: str | None) -> bytes | None:
     except ValueError as exc:
         raise CliError("--iv must be a valid hexadecimal string.") from exc
 
-    if len(iv) != IV_BYTES:
-        raise CliError("--iv must encode exactly 16 bytes.")
+    if len(iv) != iv_bytes:
+        raise CliError(f"--iv must encode exactly {iv_bytes} bytes.")
 
     return iv
 
 
+def parse_aad(hex_aad: str | None) -> bytes:
+    if hex_aad is None:
+        return b""
+
+    #aad передается как hex-строка и может быть пустым
+    try:
+        return bytes.fromhex(hex_aad)
+    except ValueError as exc:
+        raise CliError("--aad must be a valid hexadecimal string.") from exc
+
+
 def parse_options(argv: list[str] | None = None) -> CliOptions:
     args = build_parser().parse_args(argv)
-    iv = parse_iv(args.iv)
+    iv_size = NONCE_BYTES if args.mode == "gcm" else IV_BYTES
+    iv = parse_iv(args.iv, iv_size)
+    aad = parse_aad(args.aad)
 
     #при шифровании ключ можно не передавать, при расшифровании он обязателен
     if args.decrypt and args.key is None:
@@ -174,6 +209,8 @@ def parse_options(argv: list[str] | None = None) -> CliOptions:
         raise CliError("--iv cannot be used during encryption.")
     if args.mode == "ecb" and iv is not None:
         raise CliError("--iv cannot be used with ECB mode.")
+    if aad and args.mode != "gcm":
+        raise CliError("--aad can only be used with GCM mode.")
 
     return CliOptions(
         algorithm=args.algorithm,
@@ -184,6 +221,7 @@ def parse_options(argv: list[str] | None = None) -> CliOptions:
         iv=iv,
         input_file=Path(args.input_file),
         output_file=Path(args.output_file),
+        aad=aad,
     )
 
 
@@ -261,6 +299,25 @@ def run(options: CliOptions) -> None:
 
     data = read_binary_file(options.input_file)
 
+    #gcm хранит nonce в начале файла и проверяет тег перед расшифрованием
+    if options.mode == "gcm":
+        if options.encrypt:
+            nonce = make_nonce()
+            encrypted = encrypt_gcm(data, key, nonce, options.aad)
+            result = add_nonce(nonce, encrypted)
+        else:
+            #при переданном --iv/--nonce весь файл считается шифротекстом с тегом
+            if options.iv is not None:
+                nonce = options.iv
+                payload = data
+            else:
+                nonce, payload = split_nonce(data)
+            result = decrypt_gcm(payload, key, nonce, options.aad)
+
+        #файл создается только после успешной проверки тега
+        write_binary_file(options.output_file, result)
+        return
+
     #ecb работает по старому формату, без iv в начале файла
     if options.mode == "ecb":
         if options.encrypt:
@@ -328,6 +385,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             options = parse_options(arguments)
             run(options)
+    except AuthenticationError as exc:
+        print(f"[ERROR] Authentication failed: {exc}", file=sys.stderr)
+        return 1
     except (CliError, OSError, RuntimeError, ValueError) as exc:
         print(f"cryptocore: error: {exc}", file=sys.stderr)
         return 1
