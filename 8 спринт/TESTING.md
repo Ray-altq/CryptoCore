@@ -144,7 +144,7 @@ SHA3-256:
 ## Проверки HMAC-SHA256
 
 ```bash
-pytest tests/test_hmac.py -q
+pytest tests/unit/test_hmac.py -q
 ```
 
 Проверены первые четыре вектора [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231.html), пустое сообщение, ключи длиной 0–131 байт, обновление частями, повторный `digest()`, продолжение после `digest()` и ошибки типов. Эталон для дополнительных сценариев — стандартный `hmac` с `hashlib.sha256`; в рабочем модуле эти библиотеки не используются.
@@ -152,7 +152,7 @@ pytest tests/test_hmac.py -q
 ## Проверки CLI для HMAC
 
 ```bash
-pytest tests/test_hmac.py tests/test_hmac_cli.py -q
+pytest tests/unit/test_hmac.py tests/integration/test_hmac_cli.py -q
 ```
 
 Проверяются генерация HMAC через `dgst --hmac --key`, вывод в консоль и в файл, чтение из stdin, ключи длиной 0, 1, 16, 64 и 100 байт, пустой файл и чтение потока частями по одному байту. Отдельные тесты покрывают успешную проверку `--verify`, значение в файле без имени файла, верхний регистр и лишние пробелы, изменение входного файла, неверный ключ, мусор вместо HMAC, пустой файл с ожидаемым значением и отсутствующий файл. Также проверяется, что `--verify` доступен только с `--hmac`, не сочетается с `--output`, а `--key` без `--hmac` отклоняется.
@@ -164,7 +164,7 @@ pytest tests/test_hmac.py tests/test_hmac_cli.py -q
 ## Проверки ядра GCM
 
 ```bash
-pytest tests/test_gcm.py -q
+pytest tests/unit/test_gcm.py -q
 ```
 
 Проверены пять официальных векторов GCM для 96-битного и 64-битного nonce, включая пустое сообщение, сообщение в 16 и 64 байта и AAD в 20 байт. Дополнительно результат сверяется с `pycryptodome` для nonce длиной 8, 12, 16 и 60 байт и сообщений длиной 0, 1, 15, 16, 17 и 100 байт. Отдельные тесты покрывают пустые AAD и сообщение, AAD размером 102 400 байт, AAD некратной длины 100 001 байт, AAD в виде списка частей и генератора, предвычисленную таблицу GHASH, GHASH по одному байту и смешанными частями, уникальность 1000 nonce, изменение тега, шифротекста, AAD и ключа, переполнение младшего 32-битного счетчика, слишком короткий шифротекст и неверные длины ключа и nonce. Расшифрование с неверным тегом вызывает `AuthenticationError` до выдачи данных.
@@ -178,7 +178,7 @@ pytest tests/test_gcm.py -q
 ## Проверки CLI для GCM
 
 ```bash
-pytest tests/test_gcm_cli.py -q
+pytest tests/integration/test_gcm_cli.py -q
 ```
 
 Проверяются шифрование и расшифрование через `--mode gcm`, необязательный `--aad`, `--aad-file` с чтением частями, чтение nonce из файла и через `--nonce`/`--iv`, формат `12 байт nonce || шифротекст || 16 байт тег`, сверка результата с `pycryptodome`, пустой файл, уникальность nonce при повторном шифровании и автоматическая генерация ключа.
@@ -190,7 +190,7 @@ pytest tests/test_gcm_cli.py -q
 ## Проверки Encrypt-then-MAC
 
 ```bash
-pytest tests/test_etm.py -q
+pytest tests/unit/test_etm.py -q
 ```
 
 Проверяются полный цикл шифрования и расшифрования, формат `шифротекст || тег` длиной 32 байта, совпадение с ручной сборкой через CTR и стандартный `hmac` с `hashlib.sha256`, разделение ключей шифрования и MAC, детерминированность при одинаковых входах, пустое сообщение, пустой и большой AAD, уникальность 1000 nonce в классе `EncryptThenMAC`.
@@ -204,7 +204,7 @@ pytest tests/test_etm.py -q
 ## Проверки PBKDF2-HMAC-SHA256
 
 ```bash
-pytest tests/test_pbkdf2.py -q
+pytest tests/unit/test_pbkdf2.py -q
 ```
 
 Проверены четыре известных вектора PBKDF2-HMAC-SHA256: `password`/`salt` с 1, 2 и 4096 итерациями, а также 40-байтовый ключ для пароля и соли длиной больше блока. Для 21 комбинации числа итераций (1–3) и длины ключа (1–100 байт) результат сверяется с `hashlib.pbkdf2_hmac("sha256", ...)`. Отдельно проверяются пароли длиной 0–100 байт, соли длиной 0–64 байта, пустые пароль и соль, строки UTF-8, `bytearray`/`memoryview`, детерминированность, влияние числа итераций и точная длина результата.
@@ -226,7 +226,7 @@ openssl kdf -keylen 32 -kdfopt pass:test -kdfopt hexsalt:73616c74 -kdfopt iter:1
 ## Проверки иерархии ключей и команды derive
 
 ```bash
-pytest tests/test_derive_key.py tests/test_derive_cli.py -q
+pytest tests/unit/test_derive_key.py tests/integration/test_derive_cli.py -q
 ```
 
 Для `derive_key` проверяется совпадение с ручной схемой `HMAC-SHA256(master, context || counter)` для мастер-ключей длиной 0–100 байт и результатов длиной 1–100 байт, детерминированность, разделение по контексту, строковый и байтовый контекст, UTF-8, `bytearray`/`memoryview`, точная длина и ошибки параметров.
@@ -250,7 +250,7 @@ python scripts/check_pbkdf2_perf.py --iterations 10000 --iterations 100000
 ## Проверки AES-CMAC
 
 ```bash
-pytest tests/test_cmac.py tests/test_cmac_cli.py -q
+pytest tests/unit/test_cmac.py tests/integration/test_cmac_cli.py -q
 ```
 
 Проверены четыре официальных вектора NIST SP 800-38B для AES-128: пустое сообщение, 16, 40 и 64 байта. Дополнительно результат сверяется с `pycryptodome` для сообщений длиной 0–100 байт и обновления частями по 1, 15, 16, 17 и 8192 байта. Отдельные тесты покрывают повторный `digest()`, продолжение после него, изменяемые буферы, неверные длины и типы ключа, а CLI — `--cmac`, `--algorithm aes`, вывод, stdin, `--verify`, неверный ключ и конфликт с `--hmac`.

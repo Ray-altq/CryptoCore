@@ -5,7 +5,7 @@ import pytest
 from cryptocore.hashes.file_hash import create_hasher
 
 
-VECTORS = Path(__file__).parent / "vectors"
+VECTORS = Path(__file__).parents[1] / "vectors"
 
 
 def load_vectors(filename: str):

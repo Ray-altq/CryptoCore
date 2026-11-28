@@ -3,7 +3,7 @@ from pathlib import Path
 from cryptocore.hashes.file_hash import create_hasher
 
 
-VECTORS = Path(__file__).parent / "vectors"
+VECTORS = Path(__file__).parents[1] / "vectors"
 
 
 def load_monte(filename: str):
