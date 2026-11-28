@@ -372,3 +372,121 @@ def test_gcm_generated_key(tmp_path: Path, capsys):  #тест для автом
 
     assert code == 0
     assert output.read_bytes() == data
+
+
+def test_gcm_aad_file_roundtrip(tmp_path: Path, capsys):  #тест для AAD из файла
+    data = bytes(range(256)) * 20
+    aad = bytes(range(256)) * 800
+    source = tmp_path / "plain.bin"
+    aad_file = tmp_path / "aad.bin"
+    cipher = tmp_path / "cipher.bin"
+    output = tmp_path / "decrypted.bin"
+    source.write_bytes(data)
+    aad_file.write_bytes(aad)
+
+    code = main(
+        [
+            "--algorithm", "aes", "--mode", "gcm", "--encrypt", "--key", KEY,
+            "--input", str(source), "--output", str(cipher), "--aad-file", str(aad_file),
+        ]
+    )
+    assert code == 0
+
+    code = main(
+        [
+            "--algorithm", "aes", "--mode", "gcm", "--decrypt", "--key", KEY,
+            "--input", str(cipher), "--output", str(output), "--aad-file", str(aad_file),
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert code == 0
+    assert captured.err == ""
+    assert output.read_bytes() == data
+
+
+def test_gcm_aad_file_matches_hex(tmp_path: Path, capsys):  #тест для совпадения --aad и --aad-file
+    data = b"same aad"
+    aad = bytes(range(256)) * 20
+    source = tmp_path / "plain.bin"
+    aad_file = tmp_path / "aad.bin"
+    first = tmp_path / "first.bin"
+    second = tmp_path / "second.bin"
+    first_plain = tmp_path / "first.txt"
+    second_plain = tmp_path / "second.txt"
+    source.write_bytes(data)
+    aad_file.write_bytes(aad)
+
+    code = main(
+        [
+            "--algorithm", "aes", "--mode", "gcm", "--encrypt", "--key", KEY,
+            "--input", str(source), "--output", str(first), "--aad", aad.hex(),
+        ]
+    )
+    assert code == 0
+
+    code = main(
+        [
+            "--algorithm", "aes", "--mode", "gcm", "--encrypt", "--key", KEY,
+            "--input", str(source), "--output", str(second), "--aad-file", str(aad_file),
+        ]
+    )
+    assert code == 0
+
+    code = main(
+        [
+            "--algorithm", "aes", "--mode", "gcm", "--decrypt", "--key", KEY,
+            "--input", str(first), "--output", str(first_plain), "--aad", aad.hex(),
+        ]
+    )
+    assert code == 0
+
+    code = main(
+        [
+            "--algorithm", "aes", "--mode", "gcm", "--decrypt", "--key", KEY,
+            "--input", str(second), "--output", str(second_plain), "--aad-file", str(aad_file),
+        ]
+    )
+    assert code == 0
+    assert first_plain.read_bytes() == second_plain.read_bytes() == data
+
+
+def test_gcm_aad_file_conflict(tmp_path: Path):  #тест для конфликта --aad и --aad-file
+    with pytest.raises(SystemExit):
+        parse_options(
+            [
+                "--algorithm", "aes", "--mode", "gcm", "--encrypt", "--key", KEY,
+                "--input", "plain.bin", "--output", "cipher.bin",
+                "--aad", AAD, "--aad-file", str(tmp_path / "aad.bin"),
+            ]
+        )
+
+
+def test_gcm_aad_file_other_mode(tmp_path: Path):  #тест для AAD-файла вне GCM
+    with pytest.raises(CliError):
+        parse_options(
+            [
+                "--algorithm", "aes", "--mode", "cbc", "--encrypt", "--key", KEY,
+                "--input", "plain.bin", "--output", "cipher.bin",
+                "--aad-file", str(tmp_path / "aad.bin"),
+            ]
+        )
+
+
+def test_gcm_aad_file_missing(tmp_path: Path, capsys):  #тест для отсутствующего AAD-файла
+    data = b"payload"
+    source = tmp_path / "plain.bin"
+    source.write_bytes(data)
+
+    code = main(
+        [
+            "--algorithm", "aes", "--mode", "gcm", "--encrypt", "--key", KEY,
+            "--input", str(source), "--output", str(tmp_path / "cipher.bin"),
+            "--aad-file", str(tmp_path / "missing.bin"),
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert code == 1
+    assert "failed to read AAD file" in captured.err
+

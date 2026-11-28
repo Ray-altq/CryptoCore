@@ -8,6 +8,7 @@ from cryptocore.modes.gcm import (
     AuthenticationError,
     decrypt_gcm,
     encrypt_gcm,
+    gf_multiply,
     ghash,
     inc32,
 )
@@ -186,6 +187,43 @@ def test_ghash_mixed_chunks():  #тест для GHASH с разными раз�
         offset += size
 
     assert state.digest() == expected
+
+
+def test_ghash_table_matches_bitwise():  #тест для предвычисленной таблицы
+    key = bytes(range(16))
+    h = int.from_bytes(AES.new(key, AES.MODE_ECB).encrypt(bytes(16)), "big")
+    state = GHASH(h)
+
+    for value in [0, 1, 2, 3, 0x80000000000000000000000000000000, (1 << 127) - 1, (1 << 128) - 1]:
+        assert state._multiply(value) == gf_multiply(value, h)
+
+
+def test_aad_chunks():  #тест для AAD, переданного частями
+    key = bytes(range(16))
+    nonce = bytes(range(12))
+    plaintext = b"payload"
+    aad = bytes(range(256)) * 400
+    chunks = [aad[index : index + 777] for index in range(0, len(aad), 777)]
+
+    result = encrypt_gcm(plaintext, key, nonce, chunks)
+
+    assert result == reference_encrypt(key, nonce, plaintext, aad)
+    assert decrypt_gcm(result, key, nonce, chunks) == plaintext
+
+
+def test_aad_generator():  #тест для AAD из генератора
+    key = bytes(range(16))
+    nonce = bytes(range(12))
+    aad = bytes(range(256)) * 40
+
+    result = encrypt_gcm(b"data", key, nonce, (bytes([value]) for value in aad))
+
+    assert result == reference_encrypt(key, nonce, b"data", aad)
+
+
+def test_aad_bad_chunk():  #тест для неверного типа части AAD
+    with pytest.raises(TypeError):
+        encrypt_gcm(b"data", bytes(16), bytes(12), [b"ok", 123])
 
 
 def test_class_roundtrip():  #тест для класса GCM
